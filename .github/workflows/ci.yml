@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  c99-sanitizers:
+    name: C99 (${{ matrix.compiler }}) + ASan/UBSan + Packaging Validation
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc clang python3
+
+      - name: Compile and run test suite (${{ matrix.compiler }} -std=c99 -Werror -Wpedantic -fsanitize=address,undefined)
+        run: |
+          ${{ matrix.compiler }} --version
+          ${{ matrix.compiler }} -std=c99 -O2 -g -Wall -Wextra -Werror -Wpedantic \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Iinc src/*.c tests/test_paymos.c -o test_paymos
+          ./test_paymos
+          rm -f test_paymos
+
+      - name: Compile-check SDK and RT-Thread POS sample under strict ISO C99 (with stack budget on GCC)
+        run: |
+          if [ "${{ matrix.compiler }}" = "gcc" ]; then
+            for f in src/*.c examples/paymos_pos_sample.c; do
+              gcc -std=c99 -O2 -Wall -Wextra -Werror -Wpedantic -Wstack-usage=2048 \
+                -Iinc -c "$f" -o /tmp/check.o
+            done
+          else
+            clang -std=c99 -Wall -Wextra -Werror -Wpedantic \
+              -Iinc -c examples/paymos_pos_sample.c -o /tmp/check.o
+          fi
+          rm -f /tmp/check.o
+
+      - name: Validate RT-Thread packaging manifests (package.json, SConscript, Kconfig)
+        run: |
+          python3 - <<'PY'
+          import ast, json, pathlib
+
+          pkg = json.loads(pathlib.Path("rtthread-registry/package.json").read_text(encoding="utf-8"))
+          assert pkg["name"] == "paymos"
+          assert pkg["enable"] == "PKG_USING_PAYMOS"
+          assert pkg["license"] == "MIT"
+          assert pkg["repository"] == "https://github.com/Paymos-labs/rtthread-paymos.git"
+          assert pkg["author"]["name"] == "Paymos Labs"
+          assert pkg["author"]["email"] == "support@paymos.io"
+          versions = {entry["version"]: entry for entry in pkg["site"]}
+          assert "v1.0.0" in versions
+          assert versions["v1.0.0"]["VER_SHA"] == "v1.0.0"
+          assert versions["v1.0.0"]["filename"] == "Null for git package"
+
+          ast.parse(pathlib.Path("SConscript").read_text(encoding="utf-8"), filename="SConscript")
+
+          kconfig = pathlib.Path("rtthread-registry/Kconfig").read_text(encoding="utf-8")
+          for sym in ("PKG_USING_PAYMOS", "select RT_USING_HEAP", "PKG_PAYMOS_PATH",
+                      "PKG_PAYMOS_USING_SAMPLE", "depends on FINSH_USING_MSH", "PKG_PAYMOS_VER"):
+              assert sym in kconfig, f"Missing {sym} in Kconfig"
+
+          contract = json.loads(pathlib.Path("tests/fixtures/contract.json").read_text(encoding="utf-8"))
+          assert contract["base_url"] == "https://api.paymos.io"
+          assert len(contract["vectors"]["ton_webhooks"]["vectors"]) == 16
+          print("RT-Thread packaging manifests validated OK")
+          PY

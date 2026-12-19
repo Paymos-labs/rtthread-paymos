@@ -1,0 +1,17 @@
+# Build outputs
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.out
+test_paymos
+test_paymos_*
+build/
+.sconsign.dblite
+
+# Editor / OS artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
